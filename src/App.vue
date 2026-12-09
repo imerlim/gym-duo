@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import {
+  BookmarkCheck,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   ClipboardCopy,
   Download,
   Dumbbell,
+  GripVertical,
   History,
+  Pencil,
   Play,
   Plus,
   RotateCcw,
@@ -17,10 +22,15 @@ import {
   X,
 } from 'lucide-vue-next'
 import { computed, ref, watch } from 'vue'
+import ExerciseEditModal from './components/ExerciseEditModal.vue'
 import ExercisePickerModal from './components/ExercisePickerModal.vue'
 import GifPreviewModal from './components/GifPreviewModal.vue'
 import { useWakeLock } from './composables/useWakeLock'
-import { type AddExerciseInput, useWorkoutStore } from './stores/useWorkoutStore'
+import {
+  type AddExerciseInput,
+  type UpdateExerciseInput,
+  useWorkoutStore,
+} from './stores/useWorkoutStore'
 import type { AccentTheme, Exercise } from './types/workout'
 
 type NavTab = 'workout' | 'history' | 'settings'
@@ -102,10 +112,76 @@ const activeAccent = computed(() => ACCENT_STYLES[store.activeProfile.accent])
 
 // Modal & thumbnails
 const previewExercise = ref<Exercise | null>(null)
+const editingExercise = ref<Exercise | null>(null)
 const brokenThumbs = ref<Record<string, boolean>>({})
 
 function markThumbBroken(exerciseId: string): void {
   brokenThumbs.value[exerciseId] = true
+}
+
+function handleSaveExerciseEdit(exerciseId: string, payload: UpdateExerciseInput): void {
+  if (!store.updateExercise(exerciseId, payload)) return
+  delete brokenThumbs.value[exerciseId]
+  editingExercise.value = null
+}
+
+// Inline delete confirmation & drag-and-drop reordering on workout cards
+const confirmingDeleteExerciseId = ref<string | null>(null)
+const draggedExerciseIndex = ref<number | null>(null)
+const dragOverExerciseIndex = ref<number | null>(null)
+
+watch(
+  () => [store.activeProfile.id, store.activeWorkout?.id],
+  () => {
+    confirmingDeleteExerciseId.value = null
+    draggedExerciseIndex.value = null
+    dragOverExerciseIndex.value = null
+  },
+)
+
+function handleDeleteExerciseFromCard(exerciseId: string): void {
+  if (confirmingDeleteExerciseId.value !== exerciseId) {
+    confirmingDeleteExerciseId.value = exerciseId
+    return
+  }
+  if (store.removeExercise(exerciseId)) {
+    delete brokenThumbs.value[exerciseId]
+    if (previewExercise.value?.id === exerciseId) {
+      previewExercise.value = null
+    }
+  }
+  confirmingDeleteExerciseId.value = null
+}
+
+function onExerciseDragStart(index: number, event: DragEvent): void {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('input, textarea, button')) {
+    event.preventDefault()
+    return
+  }
+  draggedExerciseIndex.value = index
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(index))
+  }
+}
+
+function onExerciseDragOver(index: number): void {
+  if (draggedExerciseIndex.value === null || draggedExerciseIndex.value === index) return
+  dragOverExerciseIndex.value = index
+}
+
+function onExerciseDrop(index: number): void {
+  if (draggedExerciseIndex.value !== null) {
+    store.reorderExercise(draggedExerciseIndex.value, index)
+  }
+  draggedExerciseIndex.value = null
+  dragOverExerciseIndex.value = null
+}
+
+function onExerciseDragEnd(): void {
+  draggedExerciseIndex.value = null
+  dragOverExerciseIndex.value = null
 }
 
 // New profile inline form
@@ -199,7 +275,9 @@ const settingsSelectedWorkout = computed(() => {
 
 const jsonText = ref('')
 const backupFeedback = ref<{ ok: boolean; message: string } | null>(null)
+const maintenanceFeedback = ref<{ ok: boolean; message: string } | null>(null)
 const confirmReset = ref(false)
+const confirmFactoryReset = ref(false)
 const confirmDeleteProfile = ref(false)
 
 async function handleExportJson(): Promise<void> {
@@ -239,17 +317,53 @@ function handleImportJson(): void {
   }
 }
 
+function handleSaveCustomBase(): void {
+  const saved = store.saveAsCustomBase()
+  confirmReset.value = false
+  confirmFactoryReset.value = false
+  maintenanceFeedback.value = saved
+    ? {
+        ok: true,
+        message: 'Treino atual salvo como sua base personalizada.',
+      }
+    : {
+        ok: false,
+        message: 'Não foi possível salvar a base personalizada no navegador.',
+      }
+}
+
 function handleResetSeed(): void {
   if (!confirmReset.value) {
     confirmReset.value = true
+    confirmFactoryReset.value = false
     return
   }
-  store.resetToSeed()
+  const restoredMode = store.resetToSeed()
+  confirmReset.value = false
+  confirmFactoryReset.value = false
+  brokenThumbs.value = {}
+  maintenanceFeedback.value = {
+    ok: true,
+    message:
+      restoredMode === 'custom'
+        ? 'Sua base personalizada foi restaurada.'
+        : 'Dados restaurados para o padrão inicial (Igor e Amanda).',
+  }
+}
+
+function handleResetFactory(): void {
+  if (!confirmFactoryReset.value) {
+    confirmFactoryReset.value = true
+    confirmReset.value = false
+    return
+  }
+  store.resetToFactoryDefaults()
+  confirmFactoryReset.value = false
   confirmReset.value = false
   brokenThumbs.value = {}
-  backupFeedback.value = {
+  maintenanceFeedback.value = {
     ok: true,
-    message: 'Dados restaurados para o padrão inicial (Igor e Amanda).',
+    message: 'Base personalizada removida e padrão de fábrica restaurado.',
   }
 }
 
@@ -498,89 +612,172 @@ function handleDeleteActiveProfile(): void {
             </div>
 
             <article
-              v-for="exercise in store.activeWorkout.exercises"
+              v-for="(exercise, index) in store.activeWorkout.exercises"
               :key="exercise.id"
-              class="flex items-center gap-3 rounded-2xl border p-3 transition"
-              :class="
+              draggable="true"
+              class="flex flex-col gap-2.5 rounded-2xl border p-3 transition"
+              :class="[
                 exercise.completed
                   ? ['bg-zinc-900/60', activeAccent.borderActive]
-                  : 'border-zinc-800 bg-zinc-900'
-              "
+                  : 'border-zinc-800 bg-zinc-900',
+                dragOverExerciseIndex === index && draggedExerciseIndex !== index
+                  ? 'ring-2 ring-zinc-500/70'
+                  : '',
+                draggedExerciseIndex === index ? 'opacity-60' : '',
+              ]"
+              @dragstart="onExerciseDragStart(index, $event)"
+              @dragover.prevent="onExerciseDragOver(index)"
+              @dragenter.prevent="onExerciseDragOver(index)"
+              @drop.prevent="onExerciseDrop(index)"
+              @dragend="onExerciseDragEnd"
             >
-              <!-- Clickable GIF Thumbnail -->
-              <button
-                type="button"
-                class="group relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-800 transition hover:border-zinc-700"
-                :class="exercise.gifUrl && !brokenThumbs[exercise.id] ? 'bg-white' : 'bg-zinc-950'"
-                :aria-label="`Ver execução de ${exercise.name}`"
-                @click="previewExercise = exercise"
-              >
-                <img
-                  v-if="exercise.gifUrl && !brokenThumbs[exercise.id]"
-                  :src="exercise.gifUrl"
-                  :alt="exercise.name"
-                  loading="lazy"
-                  class="h-full w-full object-contain"
-                  @error="markThumbBroken(exercise.id)"
-                />
-                <div v-else class="flex flex-col items-center justify-center gap-0.5 text-zinc-500">
-                  <Play class="h-4 w-4" :class="activeAccent.text" />
-                  <span class="text-[10px] font-medium">GIF</span>
-                </div>
-              </button>
-
-              <!-- Exercise Info & Inline Weight Input -->
-              <div class="min-w-0 flex-1">
-                <h3
-                  class="truncate text-sm font-semibold transition"
-                  :class="exercise.completed ? 'text-zinc-400 line-through' : 'text-zinc-100'"
+              <div class="flex items-center gap-3">
+                <!-- Clickable GIF Thumbnail -->
+                <button
+                  type="button"
+                  class="group relative flex h-16 w-16 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-zinc-800 transition hover:border-zinc-700"
+                  :class="exercise.gifUrl && !brokenThumbs[exercise.id] ? 'bg-white' : 'bg-zinc-950'"
+                  :aria-label="`Ver execução de ${exercise.name}`"
+                  @click="previewExercise = exercise"
                 >
-                  {{ exercise.name }}
-                </h3>
-                <p class="mt-0.5 truncate text-xs text-zinc-400">
-                  {{ exercise.muscleGroup }} • {{ exercise.sets }}×{{ exercise.reps }}
-                </p>
-
-                <div class="mt-2 flex items-center gap-1.5">
-                  <label
-                    :for="`weight-${exercise.id}`"
-                    class="text-[11px] font-medium text-zinc-500"
-                  >
-                    Carga
-                  </label>
-                  <input
-                    :id="`weight-${exercise.id}`"
-                    type="number"
-                    inputmode="decimal"
-                    min="0"
-                    step="0.5"
-                    :value="exercise.weightKg"
-                    class="w-18 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-center text-sm font-semibold tabular-nums text-zinc-100 focus:border-zinc-600 focus:outline-none"
-                    @input="onWeightInput(exercise.id, $event)"
+                  <img
+                    v-if="exercise.gifUrl && !brokenThumbs[exercise.id]"
+                    :src="exercise.gifUrl"
+                    :alt="exercise.name"
+                    loading="lazy"
+                    class="h-full w-full object-contain"
+                    @error="markThumbBroken(exercise.id)"
                   />
-                  <span class="text-xs font-medium text-zinc-400">kg</span>
+                  <div v-else class="flex flex-col items-center justify-center gap-0.5 text-zinc-500">
+                    <Play class="h-4 w-4" :class="activeAccent.text" />
+                    <span class="text-[10px] font-medium">GIF</span>
+                  </div>
+                </button>
+
+                <!-- Exercise Info & Inline Weight Input -->
+                <div class="min-w-0 flex-1">
+                  <h3
+                    class="truncate text-sm font-semibold transition"
+                    :class="exercise.completed ? 'text-zinc-400 line-through' : 'text-zinc-100'"
+                  >
+                    {{ exercise.name }}
+                  </h3>
+                  <p class="mt-0.5 truncate text-xs text-zinc-400">
+                    {{ exercise.muscleGroup }} • {{ exercise.sets }}×{{ exercise.reps }}
+                  </p>
+
+                  <div class="mt-2 flex items-center gap-1.5">
+                    <label
+                      :for="`weight-${exercise.id}`"
+                      class="text-[11px] font-medium text-zinc-500"
+                    >
+                      Carga
+                    </label>
+                    <input
+                      :id="`weight-${exercise.id}`"
+                      type="number"
+                      inputmode="decimal"
+                      min="0"
+                      step="0.5"
+                      :value="exercise.weightKg"
+                      class="w-18 rounded-lg border border-zinc-800 bg-zinc-950 px-2 py-1 text-center text-sm font-semibold tabular-nums text-zinc-100 focus:border-zinc-600 focus:outline-none"
+                      @input="onWeightInput(exercise.id, $event)"
+                    />
+                    <span class="text-xs font-medium text-zinc-400">kg</span>
+                  </div>
                 </div>
+
+                <!-- Large One-Hand Checkbox -->
+                <button
+                  type="button"
+                  class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border-2 transition active:scale-95"
+                  :class="
+                    exercise.completed
+                      ? activeAccent.checkActive
+                      : 'border-zinc-700 bg-zinc-950 text-transparent hover:border-zinc-600'
+                  "
+                  :aria-pressed="exercise.completed"
+                  :aria-label="
+                    exercise.completed
+                      ? `Desmarcar ${exercise.name}`
+                      : `Marcar ${exercise.name} como feito`
+                  "
+                  @click="store.toggleExerciseCompleted(exercise.id)"
+                >
+                  <Check class="h-6 w-6 stroke-[2.75]" />
+                </button>
               </div>
 
-              <!-- Large One-Hand Checkbox -->
-              <button
-                type="button"
-                class="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border-2 transition active:scale-95"
-                :class="
-                  exercise.completed
-                    ? activeAccent.checkActive
-                    : 'border-zinc-700 bg-zinc-950 text-transparent hover:border-zinc-600'
-                "
-                :aria-pressed="exercise.completed"
-                :aria-label="
-                  exercise.completed
-                    ? `Desmarcar ${exercise.name}`
-                    : `Marcar ${exercise.name} como feito`
-                "
-                @click="store.toggleExerciseCompleted(exercise.id)"
-              >
-                <Check class="h-6 w-6 stroke-[2.75]" />
-              </button>
+              <!-- Card Action Bar: Reorder, Edit, Delete -->
+              <div class="flex items-center justify-between gap-2 border-t border-zinc-800/70 pt-2">
+                <div class="flex items-center gap-1">
+                  <span
+                    class="inline-flex h-7 w-5 cursor-grab items-center justify-center text-zinc-600 active:cursor-grabbing"
+                    title="Arrastar para reordenar"
+                  >
+                    <GripVertical class="h-3.5 w-3.5" />
+                  </span>
+                  <button
+                    type="button"
+                    :disabled="index === 0"
+                    class="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-35"
+                    :aria-label="`Mover ${exercise.name} para cima`"
+                    @click="store.moveExercise(exercise.id, 'up')"
+                  >
+                    <ChevronUp class="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    :disabled="index === store.activeWorkout.exercises.length - 1"
+                    class="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-35"
+                    :aria-label="`Mover ${exercise.name} para baixo`"
+                    @click="store.moveExercise(exercise.id, 'down')"
+                  >
+                    <ChevronDown class="h-3.5 w-3.5" />
+                  </button>
+                </div>
+
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="inline-flex h-7 items-center gap-1 rounded-lg border border-zinc-800 bg-zinc-950 px-2 text-[11px] font-medium text-zinc-300 transition hover:border-zinc-700 hover:text-zinc-100"
+                    :aria-label="`Editar ${exercise.name}`"
+                    @click="editingExercise = exercise"
+                  >
+                    <Pencil class="h-3 w-3" :class="activeAccent.text" />
+                    <span>Editar</span>
+                  </button>
+
+                  <template v-if="confirmingDeleteExerciseId === exercise.id">
+                    <button
+                      type="button"
+                      class="inline-flex h-7 items-center gap-1 rounded-lg border border-red-500/40 bg-red-500/15 px-2 text-[11px] font-semibold text-red-300 transition hover:bg-red-500/25"
+                      :aria-label="`Confirmar exclusão de ${exercise.name}`"
+                      @click="handleDeleteExerciseFromCard(exercise.id)"
+                    >
+                      <Trash2 class="h-3 w-3" />
+                      <span>Confirmar</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 transition hover:border-zinc-700 hover:text-zinc-100"
+                      aria-label="Cancelar exclusão"
+                      @click="confirmingDeleteExerciseId = null"
+                    >
+                      <X class="h-3 w-3" />
+                    </button>
+                  </template>
+                  <button
+                    v-else
+                    type="button"
+                    class="flex h-7 w-7 items-center justify-center rounded-lg border border-zinc-800 bg-zinc-950 text-zinc-400 transition hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-300"
+                    :aria-label="`Excluir ${exercise.name}`"
+                    @click="handleDeleteExerciseFromCard(exercise.id)"
+                  >
+                    <Trash2 class="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
             </article>
           </section>
 
@@ -814,6 +1011,22 @@ function handleDeleteActiveProfile(): void {
 
             <button
               type="button"
+              class="flex w-full items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-semibold transition"
+              :class="activeAccent.buttonBg"
+              @click="handleSaveCustomBase"
+            >
+              <BookmarkCheck class="h-4 w-4" />
+              <span>
+                {{
+                  store.hasCustomBase
+                    ? 'Atualizar minha base salva'
+                    : 'Salvar como minha base'
+                }}
+              </span>
+            </button>
+
+            <button
+              type="button"
               class="flex w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-zinc-950 py-2.5 text-xs font-semibold text-zinc-300 transition hover:border-zinc-600"
               @click="handleResetSeed"
             >
@@ -821,11 +1034,42 @@ function handleDeleteActiveProfile(): void {
               <span>
                 {{
                   confirmReset
-                    ? 'Toque novamente para confirmar restauração padrão'
-                    : 'Restaurar dados iniciais (Igor e Amanda)'
+                    ? 'Toque novamente para confirmar restauração'
+                    : store.hasCustomBase
+                      ? 'Restaurar minha base salva'
+                      : 'Restaurar dados iniciais (Igor e Amanda)'
                 }}
               </span>
             </button>
+
+            <button
+              v-if="store.hasCustomBase"
+              type="button"
+              class="flex w-full items-center justify-center gap-2 rounded-xl border border-red-500/30 bg-red-500/10 py-2.5 text-xs font-semibold text-red-300 transition hover:bg-red-500/20"
+              @click="handleResetFactory"
+            >
+              <Trash2 class="h-4 w-4" />
+              <span>
+                {{
+                  confirmFactoryReset
+                    ? 'Confirmar: apagar base salva e restaurar fábrica'
+                    : 'Restaurar padrão de fábrica (limpar base)'
+                }}
+              </span>
+            </button>
+
+            <div
+              v-if="maintenanceFeedback"
+              class="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs"
+              :class="
+                maintenanceFeedback.ok
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
+                  : 'border-red-500/30 bg-red-500/10 text-red-200'
+              "
+            >
+              <CheckCircle2 v-if="maintenanceFeedback.ok" class="h-3.5 w-3.5 shrink-0" />
+              <span>{{ maintenanceFeedback.message }}</span>
+            </div>
           </section>
         </template>
       </main>
@@ -873,6 +1117,13 @@ function handleDeleteActiveProfile(): void {
       :exercise="previewExercise"
       :accent="store.activeProfile.accent"
       @close="previewExercise = null"
+    />
+
+    <ExerciseEditModal
+      :exercise="editingExercise"
+      :accent="store.activeProfile.accent"
+      @close="editingExercise = null"
+      @save="handleSaveExerciseEdit"
     />
 
     <ExercisePickerModal

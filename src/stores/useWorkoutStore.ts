@@ -2,9 +2,12 @@ import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import {
   exportStateJson,
+  hasCustomBase,
   importStateJson,
   loadState,
   resetStorage,
+  resetToFactorySeed,
+  saveCustomBase,
   saveState,
 } from '../services/storageService'
 import type {
@@ -31,8 +34,12 @@ export interface AddExerciseInput {
   tips?: string
 }
 
+export type UpdateExerciseInput = AddExerciseInput
+
 export const useWorkoutStore = defineStore('workout', () => {
   const state = ref<AppState>(loadState())
+  const hasCustomBaseState = ref<boolean>(hasCustomBase())
+  const hasCustomBaseRef = computed(() => hasCustomBaseState.value)
 
   watch(
     state,
@@ -243,6 +250,106 @@ export const useWorkoutStore = defineStore('workout', () => {
     return true
   }
 
+  function updateExercise(
+    exerciseId: string,
+    input: UpdateExerciseInput,
+    workoutId?: string,
+  ): boolean {
+    const profile = activeProfile.value
+    const targetWorkout = workoutId
+      ? profile.workouts.find((w) => w.id === workoutId)
+      : activeWorkout.value
+
+    if (!targetWorkout) return false
+
+    const exercise = targetWorkout.exercises.find((ex) => ex.id === exerciseId)
+    if (!exercise) return false
+
+    const name = input.name.trim()
+    if (!name) return false
+
+    exercise.name = name
+    exercise.muscleGroup = input.muscleGroup.trim() || 'Geral'
+    exercise.sets =
+      Number.isFinite(input.sets) && input.sets > 0 ? Math.round(input.sets) : 3
+    exercise.reps = input.reps.trim() || '10-12'
+    exercise.weightKg =
+      Number.isFinite(input.weightKg) && input.weightKg >= 0
+        ? input.weightKg
+        : 0
+
+    const gifUrl = input.gifUrl?.trim()
+    if (gifUrl) {
+      exercise.gifUrl = gifUrl
+    } else {
+      delete exercise.gifUrl
+    }
+
+    const tips = input.tips?.trim()
+    if (tips) {
+      exercise.tips = tips
+    } else {
+      delete exercise.tips
+    }
+
+    return true
+  }
+
+  function moveExercise(
+    exerciseId: string,
+    direction: 'up' | 'down',
+    workoutId?: string,
+  ): boolean {
+    const profile = activeProfile.value
+    const targetWorkout = workoutId
+      ? profile.workouts.find((w) => w.id === workoutId)
+      : activeWorkout.value
+
+    if (!targetWorkout) return false
+
+    const fromIndex = targetWorkout.exercises.findIndex(
+      (ex) => ex.id === exerciseId,
+    )
+    if (fromIndex === -1) return false
+
+    const toIndex = direction === 'up' ? fromIndex - 1 : fromIndex + 1
+    if (toIndex < 0 || toIndex >= targetWorkout.exercises.length) return false
+
+    const [moved] = targetWorkout.exercises.splice(fromIndex, 1)
+    if (!moved) return false
+    targetWorkout.exercises.splice(toIndex, 0, moved)
+    return true
+  }
+
+  function reorderExercise(
+    fromIndex: number,
+    toIndex: number,
+    workoutId?: string,
+  ): boolean {
+    const profile = activeProfile.value
+    const targetWorkout = workoutId
+      ? profile.workouts.find((w) => w.id === workoutId)
+      : activeWorkout.value
+
+    if (!targetWorkout) return false
+
+    const len = targetWorkout.exercises.length
+    if (
+      fromIndex < 0 ||
+      fromIndex >= len ||
+      toIndex < 0 ||
+      toIndex >= len ||
+      fromIndex === toIndex
+    ) {
+      return false
+    }
+
+    const [moved] = targetWorkout.exercises.splice(fromIndex, 1)
+    if (!moved) return false
+    targetWorkout.exercises.splice(toIndex, 0, moved)
+    return true
+  }
+
   function finishActiveWorkout(): WorkoutHistoryLog | null {
     const workout = activeWorkout.value
     if (!workout || workout.exercises.length === 0) return null
@@ -297,8 +404,24 @@ export const useWorkoutStore = defineStore('workout', () => {
     return { ok: true }
   }
 
-  function resetToSeed(): void {
+  function saveAsCustomBase(): boolean {
+    const saved = saveCustomBase(state.value)
+    if (saved) {
+      hasCustomBaseState.value = true
+    }
+    return saved
+  }
+
+  function resetToSeed(): 'custom' | 'factory' {
+    const hadCustom = hasCustomBase()
     state.value = resetStorage()
+    hasCustomBaseState.value = hasCustomBase()
+    return hadCustom ? 'custom' : 'factory'
+  }
+
+  function resetToFactoryDefaults(): void {
+    state.value = resetToFactorySeed()
+    hasCustomBaseState.value = false
   }
 
   return {
@@ -311,6 +434,7 @@ export const useWorkoutStore = defineStore('workout', () => {
     completedCount,
     totalCount,
     progressPercent,
+    hasCustomBase: hasCustomBaseRef,
     setActiveProfile,
     addProfile,
     deleteProfile,
@@ -321,9 +445,14 @@ export const useWorkoutStore = defineStore('workout', () => {
     updateExerciseWeight,
     toggleExerciseCompleted,
     removeExercise,
+    updateExercise,
+    moveExercise,
+    reorderExercise,
     finishActiveWorkout,
     exportBackup,
     importBackup,
+    saveAsCustomBase,
     resetToSeed,
+    resetToFactoryDefaults,
   }
 })

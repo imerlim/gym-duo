@@ -9,6 +9,7 @@ import type {
 } from '../types/workout'
 
 export const STORAGE_KEY = 'gymduo:app-state:v1'
+export const CUSTOM_BASE_STORAGE_KEY = 'gym_duo_custom_base_v1'
 export const SCHEMA_VERSION = 1
 
 const VALID_ACCENTS: ReadonlySet<AccentTheme> = new Set([
@@ -405,6 +406,52 @@ function validateAndNormalizeState(raw: unknown): AppState | null {
   }
 }
 
+export function loadCustomBase(): AppState | null {
+  if (typeof localStorage === 'undefined') {
+    return null
+  }
+
+  try {
+    const raw = localStorage.getItem(CUSTOM_BASE_STORAGE_KEY)
+    if (!raw) return null
+
+    const parsed: unknown = JSON.parse(raw)
+    return validateAndNormalizeState(parsed)
+  } catch {
+    return null
+  }
+}
+
+export function hasCustomBase(): boolean {
+  return loadCustomBase() !== null
+}
+
+export function saveCustomBase(state: AppState): boolean {
+  if (typeof localStorage === 'undefined') return false
+
+  try {
+    const payload: AppState = {
+      ...state,
+      schemaVersion: SCHEMA_VERSION,
+      updatedAt: new Date().toISOString(),
+    }
+    localStorage.setItem(CUSTOM_BASE_STORAGE_KEY, JSON.stringify(payload))
+    return true
+  } catch {
+    return false
+  }
+}
+
+export function clearCustomBase(): void {
+  if (typeof localStorage === 'undefined') return
+
+  try {
+    localStorage.removeItem(CUSTOM_BASE_STORAGE_KEY)
+  } catch {
+    // Ignore storage unavailability errors gracefully
+  }
+}
+
 export function loadState(): AppState {
   if (typeof localStorage === 'undefined') {
     return createSeedState()
@@ -413,24 +460,24 @@ export function loadState(): AppState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) {
-      const seed = createSeedState()
-      saveState(seed)
-      return seed
+      const initial = loadCustomBase() ?? createSeedState()
+      saveState(initial)
+      return initial
     }
 
     const parsed: unknown = JSON.parse(raw)
     const normalized = validateAndNormalizeState(parsed)
     if (!normalized) {
-      const seed = createSeedState()
-      saveState(seed)
-      return seed
+      const fallback = loadCustomBase() ?? createSeedState()
+      saveState(fallback)
+      return fallback
     }
 
     return normalized
   } catch {
-    const seed = createSeedState()
-    saveState(seed)
-    return seed
+    const fallback = loadCustomBase() ?? createSeedState()
+    saveState(fallback)
+    return fallback
   }
 }
 
@@ -483,6 +530,13 @@ export function importStateJson(
 }
 
 export function resetStorage(): AppState {
+  const next = loadCustomBase() ?? createSeedState()
+  saveState(next)
+  return next
+}
+
+export function resetToFactorySeed(): AppState {
+  clearCustomBase()
   const seed = createSeedState()
   saveState(seed)
   return seed
